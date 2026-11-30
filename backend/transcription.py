@@ -116,7 +116,12 @@ def _trim_repeated_sentences(text: str) -> str:
         s_norm = re.sub(r"[^a-zæøå0-9\s]", "", sent.lower()).strip()
         words = s_norm.split()
         is_dup = False
-        if len(words) >= 5 and kept:
+        if len(words) >= 3 and kept:
+            # Exact consecutive duplicate for 3+ word sentences (e.g. "Det er helt rigtigt." x 6)
+            last_norm = re.sub(r"[^a-zæøå0-9\s]", "", kept[-1].lower()).strip()
+            if s_norm == last_norm:
+                is_dup = True
+        if not is_dup and len(words) >= 5 and kept:
             # Check against the last 3 kept sentences for near-verbatim hallucination loops
             for prev in kept[-3:]:
                 p_norm = re.sub(r"[^a-zæøå0-9\s]", "", prev.lower()).strip()

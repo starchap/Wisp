@@ -19,6 +19,8 @@ SAMPLE_RATE = 16000
 
 
 def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    if a.shape != b.shape:
+        return 0.0
     norm_a = np.linalg.norm(a)
     norm_b = np.linalg.norm(b)
     if norm_a < 1e-8 or norm_b < 1e-8:
@@ -177,10 +179,17 @@ class LocalSpeakerDiarizer:
 
     def extract_embedding(self, audio_16k: np.ndarray) -> Optional[np.ndarray]:
         """Extract a normalized 1D speaker voice embedding vector from 16kHz mono float32 audio."""
-        if len(audio_16k) < int(SAMPLE_RATE * 0.35):
-            pad_len = int(SAMPLE_RATE * 0.5) - len(audio_16k)
-            if pad_len > 0:
-                audio_16k = np.pad(audio_16k, (0, pad_len), mode="wrap" if len(audio_16k) > 100 else "constant")
+        if len(audio_16k) == 0:
+            return None
+        # Pad short utterances to at least 1.0s (~98 fbank frames) so CAM++, WeSpeaker ResNet293,
+        # and 3D-Speaker ERes2Net pooling layers never fail on short clips.
+        if len(audio_16k) < SAMPLE_RATE:
+            pad_len = SAMPLE_RATE - len(audio_16k)
+            audio_16k = np.pad(
+                audio_16k,
+                (0, pad_len),
+                mode="wrap" if len(audio_16k) > 100 else "constant",
+            )
 
         extractor = self._get_extractor()
         if extractor is not None:
@@ -195,8 +204,33 @@ class LocalSpeakerDiarizer:
                 return emb
             except Exception as exc:
                 print(f"[Diarizer] ONNX embedding computation warning: {exc}")
+                # If GPU provider failed at runtime on a specific clip length, permanently switch
+                # this lightweight speaker extractor to CPUExecutionProvider and retry once.
+                try:
+                    provs = extractor.get_providers()
+                    if provs and provs[0] != "CPUExecutionProvider":
+                        model_path = get_diarization_model_path(self._loaded_model_id)
+                        if model_path is not None and model_path.exists():
+                            cpu_opts = ort.SessionOptions()
+                            cpu_opts.intra_op_num_threads = 2
+                            self._extractor = ort.InferenceSession(
+                                str(model_path),
+                                sess_options=cpu_opts,
+                                providers=["CPUExecutionProvider"],
+                            )
+                            raw_out = self._extractor.run(None, {inp_name: fbank})[0]
+                            emb = np.asarray(raw_out, dtype=np.float32).reshape(-1)
+                            norm = float(np.linalg.norm(emb))
+                            if norm > 1e-8:
+                                emb = emb / norm
+                            return emb
+                except Exception:
+                    pass
+                # Do NOT fall back to 256-dim spectral voiceprint when an ONNX extractor is active
+                # (would mix 256-dim and 512-dim vectors in np.vstack).
+                return None
 
-        # Fallback: Pitch + Log-Mel Spectral Voiceprint
+        # Fallback: Pitch + Log-Mel Spectral Voiceprint (only when no ONNX model is loaded)
         return self._extract_spectral_voiceprint(audio_16k)
 
     def _extract_spectral_voiceprint(self, audio_16k: np.ndarray) -> np.ndarray:
@@ -529,6 +563,24 @@ class LocalSpeakerDiarizer:
         if len(embeddings) <= 1:
             centroids = {"speaker_1": embeddings[0].tolist()} if embeddings else {}
             return ["speaker_1" for _ in segments_times], centroids
+
+        # Guard: ensure all embeddings share the exact same dimension before np.vstack
+        dim_counts: Dict[int, int] = {}
+        for e in embeddings:
+            dim_counts[e.shape[0]] = dim_counts.get(e.shape[0], 0) + 1
+        if len(dim_counts) > 1:
+            dominant_dim = max(dim_counts.items(), key=lambda kv: kv[1])[0]
+            filtered = [
+                (e, d, i)
+                for e, d, i in zip(embeddings, durations, valid_indices)
+                if e.shape[0] == dominant_dim
+            ]
+            embeddings = [x[0] for x in filtered]
+            durations = [x[1] for x in filtered]
+            valid_indices = [x[2] for x in filtered]
+            if len(embeddings) <= 1:
+                centroids = {"speaker_1": embeddings[0].tolist()} if embeddings else {}
+                return ["speaker_1" for _ in segments_times], centroids
 
         emb_matrix = np.vstack(embeddings)
         dur_array = np.array(durations, dtype=np.float32)

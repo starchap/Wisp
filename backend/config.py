@@ -139,6 +139,10 @@ def create_ort_session(
                 f"to CPU (incompatible with DirectML)."
             )
             gpu_prov = ""
+        elif "campplus" in fname:
+            # CAM++'s 1D AveragePool fails with 80070057 on DirectML for short (<2s) audio clips,
+            # while running in ~24 ms/clip on CPU with zero errors.
+            gpu_prov = ""
 
     if gpu_prov:
         try:
