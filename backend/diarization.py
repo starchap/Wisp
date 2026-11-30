@@ -311,6 +311,10 @@ class LocalSpeakerDiarizer:
                 session_embeddings[best_spk] = updated.tolist()
             return best_spk, session_embeddings
 
+        if best_spk is None and len(session_embeddings) >= max_speakers:
+            fallback_spk = next(iter(session_embeddings.keys()), "speaker_1")
+            return fallback_spk, session_embeddings
+
         # Create a new speaker ID within this session
         next_idx = len(session_embeddings) + 1
         new_spk_id = f"speaker_{next_idx}"

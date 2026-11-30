@@ -566,9 +566,13 @@ class SessionStore:
 
         payload = session.to_dict()
         payload["embeddings"] = session.embeddings
-        self._metadata_path(session.id).write_text(
+        meta_path = self._metadata_path(session.id)
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = meta_path.with_suffix(".json.tmp")
+        tmp_path.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
         )
+        tmp_path.replace(meta_path)
 
     def create_session(
         self,

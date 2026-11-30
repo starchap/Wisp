@@ -74,6 +74,16 @@ class TestDiarizationEdgeCases(unittest.TestCase):
         finally:
             config.set_active_diarization_model(prev)
 
+    def test_online_speaker_handles_legacy_mismatched_centroid_dims(self):
+        """Switching SpeechSplitter mid-session must never crash or spawn infinite speakers."""
+        d = diarization.LocalSpeakerDiarizer()
+        sr = diarization.SAMPLE_RATE
+        clip = (0.15 * np.sin(2.0 * np.pi * 240.0 * np.arange(sr * 2) / sr)).astype(np.float32)
+        legacy_embs = {f"speaker_{i}": [0.1] * 192 for i in range(1, 7)}
+        spk, updated = d.assign_speaker_online(clip, legacy_embs, max_speakers=6)
+        self.assertIn(spk, updated)
+        self.assertEqual(len(updated), 6)
+
     def test_cluster_segments_batch_mixed_short_and_long_clips(self):
         """Regression test for 256 vs 512 np.vstack crash on CAM++ / DirectML."""
         d = diarization.LocalSpeakerDiarizer()

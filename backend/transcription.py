@@ -263,7 +263,9 @@ class OpusPairRunner:
         sess_opts.intra_op_num_threads = max(4, min(12, (os.cpu_count() or 4) - 1))
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self.encoder = app_config.create_ort_session(
-            str(model_dir / "onnx" / "encoder_model_quantized.onnx"), sess_opts
+            str(model_dir / "onnx" / "encoder_model_quantized.onnx"),
+            sess_opts,
+            is_autoregressive_decoder=True,
         )
         self.decoder = app_config.create_ort_session(
             str(model_dir / "onnx" / "decoder_model_quantized.onnx"),
@@ -381,7 +383,7 @@ class LocalONNXTranslationEngine:
                 sess_opts = ort.SessionOptions()
                 sess_opts.intra_op_num_threads = 4
                 self._nllb_encoder = app_config.create_ort_session(
-                    str(enc_path), sess_opts
+                    str(enc_path), sess_opts, is_autoregressive_decoder=True
                 )
                 self._nllb_decoder = app_config.create_ort_session(
                     str(dec_path), sess_opts, is_autoregressive_decoder=True
@@ -1468,12 +1470,14 @@ class WhisperONNXRunner:
         sess_opts = ort.SessionOptions()
         sess_opts.intra_op_num_threads = max(4, min(12, (os.cpu_count() or 4) - 1))
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        self._sess_opts = sess_opts
+        self._encoder_path = str(paths["encoder"])
         try:
             engine_str = str(paths.get("engine", ""))
             self.is_hf_onnx = engine_str == "hf-whisper-onnx"
             self.is_wav2vec2_onnx = engine_str == "wav2vec2-onnx"
             self.encoder = app_config.create_ort_session(
-                str(paths["encoder"]), sess_opts
+                self._encoder_path, sess_opts
             )
             if self.is_wav2vec2_onnx:
                 self.decoder = None
@@ -1610,24 +1614,45 @@ class WhisperONNXRunner:
                 i += 1
         return out[-max_tokens:]
 
+    def _run_encoder_safe(self, feed: Dict[str, np.ndarray]):
+        """Run encoder with automatic runtime GPU -> CPU fallback (e.g. laptop VRAM OOM / DirectML op error)."""
+        try:
+            return self.encoder.run(None, feed)
+        except Exception as gpu_err:
+            provs = self.encoder.get_providers()
+            if provs and provs[0] != "CPUExecutionProvider" and getattr(self, "_encoder_path", ""):
+                print(
+                    f"[WhisperONNXRunner] GPU runtime error on '{self.model_id}' ({gpu_err}); "
+                    f"switching encoder safely to CPUExecutionProvider and retrying."
+                )
+                self.encoder = ort.InferenceSession(
+                    self._encoder_path,
+                    sess_options=self._sess_opts,
+                    providers=["CPUExecutionProvider"],
+                )
+                return self.encoder.run(None, feed)
+            raise
+
     def encode_audio(self, audio_16k: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         if self.is_wav2vec2_onnx:
             if len(audio_16k) < 400:
                 audio_16k = np.pad(audio_16k, (0, 400 - len(audio_16k)))
             norm_a = (audio_16k - float(np.mean(audio_16k))) / float(np.std(audio_16k) + 1e-7)
-            logits = self.encoder.run(
-                None, {"input_values": norm_a[None, :].astype(np.float32)}
+            inp_info = self.encoder.get_inputs()[0]
+            inp_dtype = np.float16 if "float16" in inp_info.type else np.float32
+            logits = self._run_encoder_safe(
+                {inp_info.name: norm_a[None, :].astype(inp_dtype)}
             )[0]
-            return logits, logits
+            return np.asarray(logits, dtype=np.float32), np.asarray(logits, dtype=np.float32)
         if self.is_hf_onnx:
             padded = np.zeros(480000, dtype=np.float32)
             n_copy = min(480000, len(audio_16k))
             padded[:n_copy] = audio_16k[:n_copy]
             mel = _whisper_log_mel_spectrogram(padded, self.n_mels)
-            hidden = self.encoder.run(None, {"input_features": mel})[0]
+            hidden = self._run_encoder_safe({"input_features": mel})[0]
             return hidden, hidden
         mel = _whisper_log_mel_spectrogram(audio_16k, self.n_mels)
-        cross_k, cross_v = self.encoder.run(None, {"mel": mel})
+        cross_k, cross_v = self._run_encoder_safe({"mel": mel})
         return cross_k, cross_v
 
     def detect_language_from_cross(
