@@ -358,6 +358,76 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [activeModelSubTab, setActiveModelSubTab] = useState<
     'splitters' | 'transcribes' | 'clarifications' | 'translations'
   >('transcribes');
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<{
+    hasUpdate: boolean;
+    currentVersion: string;
+    latestTag: string;
+    latestName: string;
+    publishedAt: string;
+    assetName: string;
+    assetUrl: string;
+    assetSizeMb: number;
+    releaseUrl: string;
+    canAutoInstall: boolean;
+    isPackaged: boolean;
+    platform: string;
+  } | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<{
+    stage: string;
+    percent: number;
+    message: string;
+  } | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const w = window as any;
+    if (!w?.wispElectron?.onUpdateProgress) return;
+    const unsub = w.wispElectron.onUpdateProgress((data: any) => {
+      setUpdateProgress(data);
+    });
+    return () => {
+      try {
+        unsub?.();
+      } catch (_) {}
+    };
+  }, []);
+
+  const handleCheckForUpdates = async () => {
+    const w = window as any;
+    if (!w?.wispElectron?.checkUpdate) {
+      setUpdateError('Update check is only available in the desktop app.');
+      return;
+    }
+    setUpdateChecking(true);
+    setUpdateError(null);
+    setUpdateProgress(null);
+    try {
+      const res = await w.wispElectron.checkUpdate();
+      setUpdateInfo(res);
+    } catch (err: any) {
+      setUpdateError(err?.message || 'Could not reach GitHub Releases.');
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    const w = window as any;
+    if (!updateInfo?.assetUrl || !w?.wispElectron?.installUpdate) return;
+    setUpdateInstalling(true);
+    setUpdateError(null);
+    try {
+      await w.wispElectron.installUpdate(
+        updateInfo.assetUrl,
+        updateInfo.publishedAt
+      );
+    } catch (err: any) {
+      setUpdateError(err?.message || 'Update installation failed.');
+      setUpdateInstalling(false);
+    }
+  };
   const modelsStatus = rawModelsStatus || FALLBACK_MODELS_STATUS;
 
   useEffect(() => {
@@ -2108,6 +2178,149 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {t('aboutP1')}
                     </p>
                   </div>
+                </div>
+
+                {/* On-Demand App Updates (GitHub Releases — 100% Opt-In) */}
+                <div className="rounded-2xl bg-slate-950/70 border border-slate-800 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                        <RefreshCw
+                          className={`w-4 h-4 ${
+                            updateChecking || updateInstalling
+                              ? 'animate-spin'
+                              : ''
+                          }`}
+                        />
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold text-white">
+                          App Updates (GitHub Releases)
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Manually check for newer WispAI builds — never runs in
+                          the background. Your models &amp; sessions stay intact.
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={updateChecking || updateInstalling}
+                      onClick={handleCheckForUpdates}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white border border-slate-700 text-xs font-semibold transition shrink-0"
+                    >
+                      {updateChecking ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {updateChecking ? 'Checking...' : 'Check for Updates'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {updateError && (
+                    <div className="text-xs text-rose-400 bg-rose-950/30 border border-rose-500/30 rounded-xl px-3 py-2">
+                      {updateError}
+                    </div>
+                  )}
+
+                  {updateInfo && (
+                    <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-bold text-white flex items-center gap-2">
+                            {updateInfo.hasUpdate ? (
+                              <>
+                                <span className="w-2 h-2 rounded-full bg-blue-400" />
+                                <span>
+                                  New build available: {updateInfo.latestName}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>
+                                  You are on the latest build (
+                                  {updateInfo.latestTag})
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          {updateInfo.publishedAt && (
+                            <div className="text-[11px] text-slate-400">
+                              Published:{' '}
+                              {new Date(updateInfo.publishedAt).toLocaleString()}
+                              {updateInfo.assetSizeMb > 0
+                                ? ` • ~${updateInfo.assetSizeMb} MB`
+                                : ''}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {updateInfo.canAutoInstall && updateInfo.assetUrl ? (
+                            <button
+                              type="button"
+                              disabled={updateInstalling}
+                              onClick={handleInstallUpdate}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold shadow-lg shadow-blue-600/20 transition"
+                            >
+                              {updateInstalling ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {updateInstalling
+                                  ? 'Updating...'
+                                  : updateInfo.hasUpdate
+                                  ? 'Download, Replace & Restart'
+                                  : 'Reinstall Latest Build'}
+                              </span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const w = window as any;
+                                if (w?.wispElectron?.openExternal) {
+                                  w.wispElectron.openExternal(
+                                    updateInfo.releaseUrl
+                                  );
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Open GitHub Releases</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {updateProgress && (
+                        <div className="space-y-1.5 pt-1">
+                          <div className="flex items-center justify-between text-[11px] text-blue-300">
+                            <span>{updateProgress.message}</span>
+                            <span className="font-mono">
+                              {updateProgress.percent}%
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-blue-500 transition-all duration-200"
+                              style={{
+                                width: `${Math.max(4, updateProgress.percent)}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Official Data Privacy & 100% Offline Guarantee Certificate */}
